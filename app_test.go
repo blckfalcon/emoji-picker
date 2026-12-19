@@ -96,6 +96,22 @@ func TestTabSwitchShowsOnlyCategory(t *testing.T) {
 	}
 }
 
+func TestTabSwitchMountsOnlyVisibleRows(t *testing.T) {
+	_, tt := newTestApp(t)
+	for _, label := range []string{"Animals & Nature", "Recently Used", "Food & Drink", "Recently Used"} {
+		before := tt.Stats().Made
+		if err := tt.Click(label); err != nil {
+			t.Fatal(err)
+		}
+		if made := tt.Stats().Made - before; made > 200 {
+			t.Errorf("switching to %q made %d nodes, want only the visible rows", label, made)
+		}
+	}
+	if r, ok := tt.Find("Crossed fingers"); !ok || r.Y != 206 {
+		t.Errorf("recent grid after tab switch = %+v, found = %v", r, ok)
+	}
+}
+
 func TestHoverUpdatesPreview(t *testing.T) {
 	a, tt := newTestApp(t)
 	if err := tt.Hover("Upside-down face"); err != nil {

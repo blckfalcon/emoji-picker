@@ -1,6 +1,7 @@
 package main
 
 import (
+	"fmt"
 	"slices"
 	"strings"
 	"time"
@@ -88,7 +89,7 @@ type app struct {
 	recent    *ui.Signal[[]emoji]
 	copied    *ui.Signal[string]
 	copiedSeq int
-	scroll    ui.Element
+	scroll    *ui.ListElement[emojiRow, string]
 }
 
 func newApp() *app {
@@ -137,7 +138,7 @@ func (a *app) view() {
 		}
 		a.clearHover()
 		if a.scroll.Bounds().W > 0 {
-			a.scroll.ScrollTo(0, 0)
+			a.scroll.ScrollTo(0, s.Start)
 		}
 	})
 
@@ -273,73 +274,125 @@ func (a *app) tabButton(index int, icon *ui.SVG, label string) {
 	})
 }
 
+const emojiCols = 10
+
+type emojiRowKind uint8
+
+const (
+	rowHeader emojiRowKind = iota
+	rowTiles
+	rowRecentEmpty
+	rowSearchEmpty
+	rowSpacer
+)
+
+// emojiRow is one row of the virtualized emoji list: a section header, a
+// row of tiles, an empty state, or vertical spacing.
+type emojiRow struct {
+	Key      string
+	Kind     emojiRowKind
+	Title    string
+	Emojis   []emoji
+	Recent   bool
+	TopGap   float32
+	GapAfter bool
+}
+
 func (a *app) content() {
-	scroll := ui.ScrollView().Style(
+	list := ui.List(func() []emojiRow { return a.rows() },
+		func(r emojiRow) string { return r.Key },
+		func(r emojiRow, _ ui.ListRow) { a.emojiRow(r) },
+	).EstimatedRowHeight(emojiCellH+gridGapY).Style(
 		s.Width(s.Fill), s.Grow(1), s.MinHeight(0), s.Height(0),
 		s.Background(colorContent),
-	).Scrollbars(true).KeepScrollbars(true).ScrollbarStyle(ui.ScrollbarStyle{
+	)
+	list.Scrollbars(true).KeepScrollbars(true).ScrollbarStyle(ui.ScrollbarStyle{
 		Thumb: colorLabel, Hover: colorText, Active: colorText,
 	})
-	a.scroll = scroll
-	scroll.Children(func() {
-		ui.Column().Style(
-			s.Width(s.Fill), s.Padding(16, 0, 16, 0), s.Gap(20),
-		).Children(func() {
-			ui.Show(func() bool { return a.query.Get() != "" }, func() {
-				results := ui.NewMemoFunc(func() []emoji {
-					return searchEmojis(a.query.Get())
-				}, slices.Equal)
-				ui.Show(func() bool { return len(results.Get()) == 0 }, func() {
-					a.emptySearch()
-				}, func() {
-					a.section("Search Results", func() {
-						ui.For(results, func(e emoji) string { return e.ID }, func(e emoji) { a.tile(e, false) })
-					})
-				})
-			})
+	a.scroll = list
+}
 
-			ui.Show(func() bool { return a.query.Get() == "" && a.category.Get() == 0 }, func() {
-				a.recentSection()
-				for c := 1; c <= 8; c++ {
-					a.categorySection(c)
+func (a *app) addSection(rows []emojiRow, key, title string, items []emoji, recent bool, topGap float32) []emojiRow {
+	rows = append(rows, emojiRow{Key: key + "/h", Kind: rowHeader, Title: title, TopGap: topGap})
+	for start := 0; start < len(items); start += emojiCols {
+		end := min(start+emojiCols, len(items))
+		rows = append(rows, emojiRow{
+			Key:      fmt.Sprintf("%s/r%d", key, start/emojiCols),
+			Kind:     rowTiles,
+			Emojis:   items[start:end],
+			Recent:   recent,
+			GapAfter: end < len(items),
+		})
+	}
+	return rows
+}
+
+func (a *app) rows() []emojiRow {
+	var rows []emojiRow
+	if q := a.query.Get(); q != "" {
+		results := searchEmojis(q)
+		if len(results) == 0 {
+			return []emojiRow{{Key: "search/empty", Kind: rowSearchEmpty, TopGap: 16}}
+		}
+		rows = a.addSection(rows, "search", "Search Results", results, false, 16)
+	} else if cat := a.category.Get(); cat == 0 {
+		recent := a.recent.Get()
+		if len(recent) == 0 {
+			rows = append(rows,
+				emojiRow{Key: "recent/h", Kind: rowHeader, Title: "Recently Used", TopGap: 16},
+				emojiRow{Key: "recent/empty", Kind: rowRecentEmpty},
+			)
+		} else {
+			rows = a.addSection(rows, "recent", "Recently Used", recent, true, 16)
+		}
+		for c := 1; c <= 8; c++ {
+			rows = a.addSection(rows, fmt.Sprintf("cat%d", c), categories[c-1], emojisByCategory[c], false, 20)
+		}
+	} else {
+		rows = a.addSection(rows, fmt.Sprintf("cat%d", cat), categories[cat-1], emojisByCategory[cat], false, 16)
+	}
+	rows = append(rows, emojiRow{Key: "end", Kind: rowSpacer, TopGap: 16})
+	return rows
+}
+
+func (a *app) emojiRow(r emojiRow) {
+	switch r.Kind {
+	case rowHeader:
+		ui.Column().Children(func() {
+			if r.TopGap > 0 {
+				ui.Box().Style(s.Height(r.TopGap))
+			}
+			ui.Box().Style(s.Height(26), s.Justify(s.Center), s.PaddingLeft(24)).Children(func() {
+				ui.Text(r.Title).Style(s.FontSize(18), s.TextColor(colorLabel), s.SingleLine(true))
+			})
+			ui.Box().Style(s.Height(12))
+		})
+	case rowTiles:
+		ui.Column().Children(func() {
+			ui.Row().Style(s.Width(s.Fill), s.PaddingLeft(24), s.GapX(gridGapX), s.Align(s.Start)).Children(func() {
+				for _, e := range r.Emojis {
+					a.tile(e, r.Recent)
 				}
 			})
-
-			for c := 1; c <= 8; c++ {
-				c := c
-				ui.Show(func() bool { return a.query.Get() == "" && a.category.Get() == c }, func() {
-					a.categorySection(c)
-				})
+			if r.GapAfter {
+				ui.Box().Style(s.Height(gridGapY))
 			}
 		})
-	})
-}
-
-func (a *app) section(title string, tiles func()) {
-	ui.Column().Style(s.Width(s.Fill), s.Gap(12)).Children(func() {
-		ui.Box().Style(s.Height(26), s.Justify(s.Center), s.PaddingLeft(24)).Children(func() {
-			ui.Text(title).Style(s.FontSize(18), s.TextColor(colorLabel), s.SingleLine(true))
+	case rowRecentEmpty:
+		ui.Box().Style(s.Height(emojiCellH), s.PaddingLeft(24), s.PaddingTop(10)).Children(func() {
+			ui.Text("No recently used emojis yet").Style(s.FontSize(16), s.TextColor(colorLabel))
 		})
-		ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.PaddingLeft(24), s.GapX(gridGapX), s.GapY(gridGapY), s.Align(s.Start)).Children(tiles)
-	})
-}
-
-func (a *app) categorySection(c int) {
-	a.section(categories[c-1], func() {
-		for _, e := range emojisByCategory[c] {
-			a.tile(e, false)
-		}
-	})
-}
-
-func (a *app) recentSection() {
-	a.section("Recently Used", func() {
-		ui.Show(func() bool { return len(a.recent.Get()) == 0 }, func() {
-			ui.Text("No recently used emojis yet").Style(s.Height(emojiCellH), s.Padding(10, 0, 0, 0), s.FontSize(16), s.TextColor(colorLabel))
-		}, func() {
-			ui.For(a.recent, func(e emoji) string { return e.ID }, func(e emoji) { a.tile(e, true) })
+	case rowSearchEmpty:
+		ui.Column().Children(func() {
+			if r.TopGap > 0 {
+				ui.Box().Style(s.Height(r.TopGap))
+			}
+			a.emptySearch()
+			ui.Box().Style(s.Height(16))
 		})
-	})
+	case rowSpacer:
+		ui.Box().Style(s.Height(r.TopGap))
+	}
 }
 
 func (a *app) emptySearch() {
@@ -412,7 +465,7 @@ func (a *app) buildMenu(m *ui.Menu) {
 	m.Item("Clear Recently Used").Disabled(!hasRecent).OnClick(func() {
 		a.recent.Set(nil)
 		if a.category.Peek() == 0 && a.query.Peek() == "" && a.scroll.Bounds().W > 0 {
-			a.scroll.ScrollTo(0, 0)
+			a.scroll.ScrollTo(0, s.Start)
 		}
 	})
 	m.Separator()
@@ -426,7 +479,7 @@ func (a *app) setCategory(index int) {
 	a.category.Set(index)
 	a.clearHover()
 	if a.scroll.Bounds().W > 0 {
-		a.scroll.ScrollTo(0, 0)
+		a.scroll.ScrollTo(0, s.Start)
 	}
 }
 
