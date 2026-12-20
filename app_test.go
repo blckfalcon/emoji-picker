@@ -107,7 +107,7 @@ func TestTabSwitchMountsOnlyVisibleRows(t *testing.T) {
 			t.Errorf("switching to %q made %d nodes, want only the visible rows", label, made)
 		}
 	}
-	if r, ok := tt.Find("Crossed fingers"); !ok || r.Y != 206 {
+	if r, ok := tt.Find("Crossed fingers"); !ok || r.Y != headerHeightEmoji+54 {
 		t.Errorf("recent grid after tab switch = %+v, found = %v", r, ok)
 	}
 }

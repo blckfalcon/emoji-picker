@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"slices"
 	"strings"
@@ -15,8 +16,9 @@ const (
 	windowWidth  = 800
 	windowHeight = 640
 
-	headerHeight = 152
-	footerHeight = 92
+	headerHeightEmoji = 192
+	headerHeightGIF   = 136
+	footerHeight      = 92
 
 	searchLeft = 24
 	searchTop  = 16
@@ -28,15 +30,25 @@ const (
 	menuW    = 52
 	menuH    = 52
 
+	modeRowLeft = 24
+	modeRowTop  = 78
+	modeRowW    = 752
+	modeRowH    = 44
+
 	tabRowLeft = 24
-	tabRowTop  = 80
+	tabRowTop  = 128
 	tabRowW    = 752
-	tabRowH    = 60
+	tabRowH    = 48
 
 	emojiCellW = 68
 	emojiCellH = 60
 	gridGapX   = 8
 	gridGapY   = 6
+)
+
+const (
+	modeEmoji = iota
+	modeGIF
 )
 
 var (
@@ -90,18 +102,45 @@ type app struct {
 	copied    *ui.Signal[string]
 	copiedSeq int
 	scroll    *ui.ListElement[emojiRow, string]
+
+	mode           *ui.Signal[int]
+	gifItems       *ui.Signal[[]gifResult]
+	gifLoading     *ui.Signal[bool]
+	gifLoadingMore *ui.Signal[bool]
+	gifError       *ui.Signal[string]
+	gifHasMore     *ui.Signal[bool]
+	gifTerm        *ui.Signal[string]
+	gifSelected    *ui.Signal[gifResult]
+	gifPreview     *ui.Signal[string]
+	gifHovered     *ui.Signal[string]
+	gifScroll      *ui.ListElement[gifRow, string]
+	gifLoaded      bool
+	gifOffset      int
+	gifSeq         int
+	gifCancel      context.CancelFunc
+	gifDebounce    func()
 }
 
 func newApp() *app {
 	a := &app{
-		query:     ui.NewSignal(""),
-		category:  ui.NewSignal(0),
-		selected:  ui.NewSignal(emojiByID["1f606"]),
-		preview:   ui.NewSignal(emojiByID["1f603"]),
-		hoveredID: ui.NewSignal(""),
-		fakeHover: ui.NewSignal("1f603"),
-		copied:    ui.NewSignal(""),
+		query:          ui.NewSignal(""),
+		category:       ui.NewSignal(0),
+		selected:       ui.NewSignal(emojiByID["1f606"]),
+		preview:        ui.NewSignal(emojiByID["1f603"]),
+		hoveredID:      ui.NewSignal(""),
+		fakeHover:      ui.NewSignal("1f603"),
+		copied:         ui.NewSignal(""),
+		mode:           ui.NewSignal(modeEmoji),
+		gifLoading:     ui.NewSignal(false),
+		gifLoadingMore: ui.NewSignal(false),
+		gifError:       ui.NewSignal(""),
+		gifHasMore:     ui.NewSignal(false),
+		gifTerm:        ui.NewSignal(""),
+		gifSelected:    ui.NewSignal(gifResult{}),
+		gifPreview:     ui.NewSignal(""),
+		gifHovered:     ui.NewSignal(""),
 	}
+	a.gifItems = ui.NewSignalFunc[[]gifResult](nil, slices.Equal)
 	recent := make([]emoji, 0, len(defaultRecentIDs))
 	for _, id := range defaultRecentIDs {
 		recent = append(recent, emojiByID[id])
@@ -131,14 +170,26 @@ func (a *app) view() {
 	a.c = ui.Current()
 	a.c.SetTheme(appTheme())
 	a.c.Root().Style(s.Background(s.Transparent))
+	ui.OnCleanup(func() {
+		a.stopGIFDebounce()
+		a.cancelGIF()
+	})
 
 	ui.Watch(a.query.Get, func(q, prev string) {
 		if q == prev {
 			return
 		}
 		a.clearHover()
-		if a.scroll.Bounds().W > 0 {
-			a.scroll.ScrollTo(0, s.Start)
+		a.resetScroll()
+		if a.mode.Peek() == modeGIF {
+			a.stopGIFDebounce()
+			term := strings.TrimSpace(q)
+			a.gifDebounce = a.c.After(gifSearchPause, func() {
+				a.gifDebounce = nil
+				if a.mode.Peek() == modeGIF && strings.TrimSpace(a.query.Peek()) == term {
+					a.loadGIFs(term)
+				}
+			})
 		}
 	})
 
@@ -151,12 +202,27 @@ func (a *app) view() {
 
 func (a *app) header() {
 	ui.Box().Style(
-		s.Width(s.Fill), s.Height(headerHeight), s.NoShrink(true),
+		s.Width(s.Fill), s.Height(func() float32 {
+			if a.mode.Get() == modeGIF {
+				return headerHeightGIF
+			}
+			return headerHeightEmoji
+		}), s.NoShrink(true),
 		s.Background(colorHeader), s.Radius(22, 22, 0, 0),
 	).Children(func() {
 		input := ui.TextInput(a.query)
-		input.Placeholder("Search emoji")
-		input.Label("Search emoji")
+		input.Placeholder(func() string {
+			if a.mode.Get() == modeGIF {
+				return "Search GIFs"
+			}
+			return "Search emoji"
+		})
+		input.Label(func() string {
+			if a.mode.Get() == modeGIF {
+				return "Search GIFs"
+			}
+			return "Search emoji"
+		})
 		input.OnTextKey(func(k ui.TextKey) bool {
 			if k.Key == ui.KeyEscape && k.Mods == 0 && a.query.Peek() != "" {
 				a.query.Set("")
@@ -225,12 +291,24 @@ func (a *app) header() {
 		})
 
 		ui.Row().Style(
-			s.Position(s.Absolute), s.Left(tabRowLeft), s.Top(tabRowTop),
-			s.Width(tabRowW), s.Height(tabRowH), s.Align(s.Center),
+			s.Position(s.Absolute), s.Left(modeRowLeft), s.Top(modeRowTop),
+			s.Width(modeRowW), s.Height(modeRowH), s.Padding(4), s.Gap(4),
+			s.Radius(12), s.Background(s.Hex("#2c2c2e")),
+			s.BorderWidth(1), s.BorderColor(s.Hex("#4a4a4a")),
 		).Children(func() {
-			for i, icon := range tabIcons {
-				a.tabButton(i, icon, tabLabels[i])
-			}
+			a.modeButton(modeEmoji, "Emoji")
+			a.modeButton(modeGIF, "GIF")
+		})
+
+		ui.Show(func() bool { return a.mode.Get() == modeEmoji }, func() {
+			ui.Row().Style(
+				s.Position(s.Absolute), s.Left(tabRowLeft), s.Top(tabRowTop),
+				s.Width(tabRowW), s.Height(tabRowH), s.Align(s.Center),
+			).Children(func() {
+				for i, icon := range tabIcons {
+					a.tabButton(i, icon, tabLabels[i])
+				}
+			})
 		})
 	})
 }
@@ -299,6 +377,10 @@ type emojiRow struct {
 }
 
 func (a *app) content() {
+	ui.Show(func() bool { return a.mode.Get() == modeEmoji }, a.emojiContent, a.gifContent)
+}
+
+func (a *app) emojiContent() {
 	list := ui.List(func() []emojiRow { return a.rows() },
 		func(r emojiRow) string { return r.Key },
 		func(r emojiRow, _ ui.ListRow) { a.emojiRow(r) },
@@ -439,24 +521,47 @@ func (a *app) footer() {
 	).Children(func() {
 		hero := ui.Box().Style(s.Width(56), s.Height(64), s.NoShrink(true), s.Align(s.Center), s.Justify(s.Center))
 		hero.Draw(func(p *ui.Painter, r ui.Rect) {
+			if a.mode.Peek() == modeGIF {
+				sz := float32(30)
+				p.Icon(iconPlay, ui.Rect{X: r.X + (r.W-sz)/2, Y: r.Y + (r.H-sz)/2, W: sz, H: sz}, colorText)
+				return
+			}
 			e := a.preview.Peek()
 			l := p.ShapeText(e.Char, emojiHeroText, 0)
 			p.Text(l, r.X+(r.W-l.Width)/2, r.Y+(r.H-l.Height)/2, colorText)
 		})
 		ui.Effect(func() {
+			a.mode.Get()
 			a.preview.Get()
 			hero.Repaint()
 		})
-		ui.Text(func() string { return a.preview.Get().Name }).Style(
+		ui.Text(func() string {
+			if a.mode.Get() == modeGIF {
+				if title := a.gifPreview.Get(); title != "" {
+					return title
+				}
+				return "GIF"
+			}
+			return a.preview.Get().Name
+		}).Style(
 			s.FontSize(20), s.FontWeight(s.Bold), s.TextColor(colorText), s.SingleLine(true), s.Grow(1),
 		)
 		ui.Show(func() bool { return a.copied.Get() != "" }, func() {
-			ui.Text("Copied").Style(s.FontSize(16), s.FontWeight(s.Medium), s.TextColor(colorCopied), s.NoShrink(true))
+			ui.Text(func() string { return a.copied.Get() }).Style(
+				s.FontSize(16), s.FontWeight(s.Medium), s.TextColor(colorCopied), s.NoShrink(true),
+			)
 		})
 	})
 }
 
 func (a *app) buildMenu(m *ui.Menu) {
+	if a.mode.Peek() == modeGIF {
+		sel := a.gifSelected.Peek()
+		m.Item("Copy GIF Image").Disabled(sel.CopyURL == "").OnClick(func() { a.copyGIF(sel) })
+		m.Separator()
+		m.Item("Quit").OnClick(func() { mygo.App.Quit() })
+		return
+	}
 	sel := a.selected.Peek()
 	hasRecent := len(a.recent.Peek()) > 0
 	m.Item("Copy Emoji").OnClick(func() { a.copyText(sel.Char, "Copied") })
@@ -478,9 +583,7 @@ func (a *app) setCategory(index int) {
 	}
 	a.category.Set(index)
 	a.clearHover()
-	if a.scroll.Bounds().W > 0 {
-		a.scroll.ScrollTo(0, s.Start)
-	}
+	a.resetScroll()
 }
 
 func (a *app) clearHover() {
@@ -489,6 +592,17 @@ func (a *app) clearHover() {
 		a.fakeHover.Set("")
 	}
 	a.preview.Set(a.selected.Peek())
+	a.gifHovered.Set("")
+	a.gifPreview.Set(a.gifSelected.Peek().Title)
+}
+
+func (a *app) resetScroll() {
+	if a.scroll != nil && a.scroll.Bounds().W > 0 {
+		a.scroll.ScrollTo(0, s.Start)
+	}
+	if a.gifScroll != nil && a.gifScroll.Bounds().W > 0 {
+		a.gifScroll.ScrollTo(0, s.Start)
+	}
 }
 
 func (a *app) hoverTile(e emoji, hover *ui.Signal[bool], in bool) {
@@ -529,6 +643,10 @@ func (a *app) copyText(text, notice string) {
 	if a.c != nil {
 		a.c.WriteClipboard(text)
 	}
+	a.flashNotice(notice)
+}
+
+func (a *app) flashNotice(notice string) {
 	a.copiedSeq++
 	seq := a.copiedSeq
 	a.copied.Set(notice)
