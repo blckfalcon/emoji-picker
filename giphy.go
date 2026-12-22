@@ -21,7 +21,7 @@ import (
 )
 
 const (
-	defaultGiphyAPIKey  = "Gc7131jiJuvI7IdN0HZ1D7nh0ow5BU6g"
+	defaultGiphyAPIKey = "Gc7131jiJuvI7IdN0HZ1D7nh0ow5BU6g"
 
 	gifPageSize         = 24
 	maxGIFDownload      = 25 << 20
@@ -40,6 +40,8 @@ type gifResult struct {
 	Title      string
 	PreviewURL string
 	CopyURL    string
+	Width      int
+	Height     int
 }
 
 type gifPage struct {
@@ -49,7 +51,9 @@ type gifPage struct {
 }
 
 type giphyImage struct {
-	URL string `json:"url"`
+	URL    string `json:"url"`
+	Width  string `json:"width"`
+	Height string `json:"height"`
 }
 
 type giphyEnvelope struct {
@@ -109,13 +113,13 @@ func fetchGIFPage(ctx context.Context, query string, offset int) (gifPage, error
 	}
 	items := make([]gifResult, 0, len(env.Data))
 	for _, d := range env.Data {
-		preview := firstImageURL(d.Images.FixedWidth, d.Images.FixedHeight, d.Images.Downsized, d.Images.Original)
-		if preview == "" {
+		preview := firstImage(d.Images.FixedWidth, d.Images.FixedHeight, d.Images.Downsized, d.Images.Original)
+		if preview.URL == "" {
 			continue
 		}
 		id := strings.TrimSpace(d.ID)
 		if id == "" {
-			id = preview
+			id = preview.URL
 		}
 		title := strings.TrimSpace(d.Title)
 		if title == "" {
@@ -124,8 +128,10 @@ func fetchGIFPage(ctx context.Context, query string, offset int) (gifPage, error
 		items = append(items, gifResult{
 			ID:         id,
 			Title:      title,
-			PreviewURL: preview,
-			CopyURL: firstImageURL(d.Images.Downsized, d.Images.FixedWidth, d.Images.FixedHeight, d.Images.Original, giphyImage{URL: preview}),
+			PreviewURL: preview.URL,
+			CopyURL:    firstImage(d.Images.Downsized, d.Images.FixedWidth, d.Images.FixedHeight, d.Images.Original, preview).URL,
+			Width:      parseGIFDim(preview.Width),
+			Height:     parseGIFDim(preview.Height),
 		})
 	}
 	count := env.Pagination.Count
@@ -140,13 +146,22 @@ func fetchGIFPage(ctx context.Context, query string, offset int) (gifPage, error
 	}, nil
 }
 
-func firstImageURL(images ...giphyImage) string {
+func firstImage(images ...giphyImage) giphyImage {
 	for _, img := range images {
 		if u := strings.TrimSpace(img.URL); u != "" {
-			return u
+			img.URL = u
+			return img
 		}
 	}
-	return ""
+	return giphyImage{}
+}
+
+func parseGIFDim(s string) int {
+	n, err := strconv.Atoi(strings.TrimSpace(s))
+	if err != nil || n < 0 {
+		return 0
+	}
+	return n
 }
 
 // gifBytesCache keeps recently downloaded thumbnails in memory so scrolling

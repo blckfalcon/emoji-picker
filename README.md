@@ -18,7 +18,7 @@ A native desktop emoji and GIF picker written in Go with [MyGo](https://github.c
 ### GIF tab
 
 - Shows **trending GIFs** from GIPHY.
-- Animated thumbnails in a 4-column grid, loaded 24 per page as you scroll near the end.
+- Animated thumbnails in a 4-column masonry grid that keeps each GIF's aspect ratio, loaded 24 per page as you scroll near the end.
 - Click a GIF to copy it to the clipboard as an image.
 - Loading, empty, error, and retry states; failed “load more” requests can be retried without losing the already loaded GIFs.
 - Bounded in-memory cache (64 GIFs / 32 MiB) so scrolling back does not re-download thumbnails.

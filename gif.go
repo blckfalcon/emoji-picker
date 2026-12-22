@@ -15,6 +15,9 @@ const (
 	gifCols        = 4
 	gifCellW       = 182
 	gifCellH       = 130
+	gifGap         = 8
+	gifPad         = 24
+	gifBandH       = 400 // row height used to virtualize the masonry columns
 	gifSearchPause = 250 * time.Millisecond
 )
 
@@ -142,7 +145,7 @@ func (a *app) gifContent() {
 	list := ui.List(func() []gifRow { return a.gifRows() },
 		func(r gifRow) string { return r.Key },
 		func(r gifRow, _ ui.ListRow) { a.gifRow(r) },
-	).EstimatedRowHeight(gifCellH+gridGapY).NearEnd(3).
+	).EstimatedRowHeight(gifBandH).Overscan(3).NearEnd(3).
 		EndReached(func(int) { a.loadMoreGIFs() }).
 		Style(
 			s.Width(s.Fill), s.Grow(1), s.MinHeight(0), s.Height(0),
@@ -158,21 +161,72 @@ type gifRowKind uint8
 
 const (
 	gifRowHeader gifRowKind = iota
-	gifRowTiles
+	gifRowMasonry
 	gifRowState
 	gifRowNotice
 	gifRowSpacer
 )
 
+// gifPlacement is one GIF tile in the masonry layout, relative to the top of
+// its virtualized band row.
+type gifPlacement struct {
+	GIF gifResult
+	X   float32
+	Y   float32
+	H   float32
+}
+
 type gifRow struct {
-	Key      string
-	Kind     gifRowKind
-	Title    string
-	Detail   string
-	GIFs     []gifResult
-	TopGap   float32
-	GapAfter bool
-	Retry    bool
+	Key    string
+	Kind   gifRowKind
+	Title  string
+	Detail string
+	Tiles  []gifPlacement
+	Height float32
+	TopGap float32
+	Retry  bool
+}
+
+func gifTileHeight(g gifResult) float32 {
+	if g.Width > 0 && g.Height > 0 {
+		ratio := float32(g.Height) / float32(g.Width)
+		if ratio >= 0.2 && ratio <= 5 {
+			return gifCellW * ratio
+		}
+	}
+	return gifCellH
+}
+
+// layoutGIFs places GIFs into fixed-width columns, each in the shortest
+// column, so every tile keeps its aspect ratio without leaving holes.
+func layoutGIFs(items []gifResult) ([]gifPlacement, float32) {
+	colBottom := [gifCols]float32{}
+	out := make([]gifPlacement, 0, len(items))
+	var total float32
+	for _, g := range items {
+		col := 0
+		for c := 1; c < gifCols; c++ {
+			if colBottom[c] < colBottom[col] {
+				col = c
+			}
+		}
+		h := gifTileHeight(g)
+		y := colBottom[col]
+		if y > 0 {
+			y += gifGap
+		}
+		out = append(out, gifPlacement{
+			GIF: g,
+			X:   gifPad + float32(col)*(gifCellW+gifGap),
+			Y:   y,
+			H:   h,
+		})
+		colBottom[col] = y + h
+		if colBottom[col] > total {
+			total = colBottom[col]
+		}
+	}
+	return out, total
 }
 
 func (a *app) gifRows() []gifRow {
@@ -196,14 +250,27 @@ func (a *app) gifRows() []gifRow {
 		header = "Search Results"
 	}
 	rows := []gifRow{{Key: "gif/" + st.term + "/h", Kind: gifRowHeader, Title: header, TopGap: 16}}
-	for start := 0; start < len(st.items); start += gifCols {
-		end := min(start+gifCols, len(st.items))
-		rows = append(rows, gifRow{
-			Key:      fmt.Sprintf("gif/%s/%d/%s", st.term, start, st.items[start].ID),
-			Kind:     gifRowTiles,
-			GIFs:     st.items[start:end],
-			GapAfter: end < len(st.items),
-		})
+	placements, totalH := layoutGIFs(st.items)
+	if totalH > 0 {
+		count := int((totalH-1)/gifBandH) + 1
+		bands := make([][]gifPlacement, count)
+		for _, p := range placements {
+			bi := min(int(p.Y/gifBandH), count-1)
+			p.Y -= float32(bi) * gifBandH
+			bands[bi] = append(bands[bi], p)
+		}
+		for bi, tiles := range bands {
+			h := float32(gifBandH)
+			if bi == count-1 {
+				h = totalH - float32(count-1)*gifBandH
+			}
+			rows = append(rows, gifRow{
+				Key:    fmt.Sprintf("gif/%s/b%d", st.term, bi),
+				Kind:   gifRowMasonry,
+				Tiles:  tiles,
+				Height: h,
+			})
+		}
 	}
 	if st.phase == gifPhaseLoadingMore {
 		rows = append(rows, gifRow{Key: "gif/more/" + st.term, Kind: gifRowNotice, Title: "Loading more GIFs…"})
@@ -226,15 +293,10 @@ func (a *app) gifRow(r gifRow) {
 			})
 			ui.Box().Style(s.Height(12))
 		})
-	case gifRowTiles:
-		ui.Column().Children(func() {
-			ui.Row().Style(s.Width(s.Fill), s.PaddingLeft(24), s.GapX(gridGapX), s.Align(s.Start)).Children(func() {
-				for _, g := range r.GIFs {
-					a.gifTile(g)
-				}
-			})
-			if r.GapAfter {
-				ui.Box().Style(s.Height(gridGapY))
+	case gifRowMasonry:
+		ui.Box().Style(s.Width(s.Fill), s.Height(r.Height)).Children(func() {
+			for _, p := range r.Tiles {
+				a.gifTile(p)
 			}
 		})
 	case gifRowState:
@@ -264,7 +326,8 @@ func gifPlaceholder() {
 	})
 }
 
-func (a *app) gifTile(g gifResult) {
+func (a *app) gifTile(p gifPlacement) {
+	g := p.GIF
 	hover := ui.NewSignal(false)
 	player := ui.NewSignal[*ui.VideoPlayer](nil)
 	ctx, cancel := context.WithCancel(context.Background())
@@ -295,7 +358,8 @@ func (a *app) gifTile(g gifResult) {
 		}()
 	}
 	el := ui.Box().Style(
-		s.Width(gifCellW), s.Height(gifCellH), s.Radius(10), s.Overflow(s.Clip),
+		s.Position(s.Absolute), s.Left(p.X), s.Top(p.Y),
+		s.Width(gifCellW), s.Height(p.H), s.Radius(10), s.Overflow(s.Clip),
 		s.Background(colorTileHover), s.Cursor(s.CursorPointer),
 		s.BorderWidth(2),
 		s.BorderColor(func() s.Color {

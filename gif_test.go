@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"strconv"
 	"sync"
 	"testing"
 	"time"
@@ -33,14 +34,20 @@ func tinyGIF(t *testing.T) []byte {
 }
 
 type fakeGif struct {
-	ID    string
-	Title string
+	ID     string
+	Title  string
+	Width  int
+	Height int
 }
 
 func writeGifJSON(w http.ResponseWriter, items []fakeGif, preview string, total, offset int) {
 	data := make([]map[string]any, 0, len(items))
 	for _, it := range items {
 		images := map[string]string{"url": preview}
+		if it.Width > 0 && it.Height > 0 {
+			images["width"] = strconv.Itoa(it.Width)
+			images["height"] = strconv.Itoa(it.Height)
+		}
 		data = append(data, map[string]any{
 			"id":    it.ID,
 			"title": it.Title,
@@ -104,9 +111,9 @@ func TestGIFTabTrendingSearchAndModeIsolation(t *testing.T) {
 		preview := srv.URL + "/gif/tiny.gif"
 		switch r.URL.Query().Get("q") {
 		case "":
-			writeGifJSON(w, []fakeGif{{"t1", "Trending One"}, {"t2", "Trending Two"}}, preview, 2, 0)
+			writeGifJSON(w, []fakeGif{{ID: "t1", Title: "Trending One"}, {ID: "t2", Title: "Trending Two"}}, preview, 2, 0)
 		case "cats":
-			writeGifJSON(w, []fakeGif{{"c1", "Cat GIF"}}, preview, 1, 0)
+			writeGifJSON(w, []fakeGif{{ID: "c1", Title: "Cat GIF"}}, preview, 1, 0)
 		default:
 			writeGifJSON(w, nil, preview, 0, 0)
 		}
@@ -210,7 +217,7 @@ func TestGIFClickCopiesImage(t *testing.T) {
 	var srv *httptest.Server
 	mux := http.NewServeMux()
 	mux.HandleFunc("/v1/gifs/trending", func(w http.ResponseWriter, r *http.Request) {
-		writeGifJSON(w, []fakeGif{{"party", "Party Cat"}}, srv.URL+"/gif/party.gif", 1, 0)
+		writeGifJSON(w, []fakeGif{{ID: "party", Title: "Party Cat"}}, srv.URL+"/gif/party.gif", 1, 0)
 	})
 	mux.HandleFunc("/gif/party.gif", func(w http.ResponseWriter, r *http.Request) { _, _ = w.Write(gifData) })
 	srv = useFakeGiphy(t, mux)
@@ -291,6 +298,115 @@ func TestGIFInfiniteScrollLoadsNextPage(t *testing.T) {
 	}
 }
 
+func TestGIFMasonryLayout(t *testing.T) {
+	items := []gifResult{
+		{ID: "tall", Width: 200, Height: 400},
+		{ID: "wide", Width: 400, Height: 100},
+		{ID: "square", Width: 200, Height: 200},
+		{ID: "third", Width: 200, Height: 300},
+		{ID: "next", Width: 200, Height: 200},
+	}
+	got, total := layoutGIFs(items)
+	if len(got) != len(items) {
+		t.Fatalf("placements = %d, want %d", len(got), len(items))
+	}
+	wantH := []float32{364, 45.5, 182, 273, 182}
+	for i, p := range got {
+		if p.H != wantH[i] {
+			t.Errorf("item %d height = %v, want %v", i, p.H, wantH[i])
+		}
+	}
+	for i := range 4 {
+		wantX := float32(gifPad + i*(gifCellW+gifGap))
+		if got[i].X != wantX || got[i].Y != 0 {
+			t.Errorf("item %d at (%v,%v), want (%v,0)", i, got[i].X, got[i].Y, wantX)
+		}
+	}
+	if got[4].X != got[1].X || got[4].Y != got[1].H+gifGap {
+		t.Errorf("fifth tile at (%v,%v), want under shortest column at (%v,%v)", got[4].X, got[4].Y, got[1].X, got[1].H+gifGap)
+	}
+	if total != 364 {
+		t.Errorf("content height = %v, want 364", total)
+	}
+	if h := gifTileHeight(gifResult{}); h != gifCellH {
+		t.Errorf("missing dimensions height = %v, want %v", h, gifCellH)
+	}
+}
+
+func TestGIFMasonryRendersAspectRatios(t *testing.T) {
+	t.Setenv("GIPHY_API_KEY", "")
+	gifData := tinyGIF(t)
+	var srv *httptest.Server
+	mux := http.NewServeMux()
+	mux.HandleFunc("/v1/gifs/trending", func(w http.ResponseWriter, r *http.Request) {
+		writeGifJSON(w, []fakeGif{
+			{ID: "tall", Title: "Tall GIF", Width: 200, Height: 400},
+			{ID: "wide", Title: "Wide GIF", Width: 400, Height: 100},
+		}, srv.URL+"/gif/tiny.gif", 2, 0)
+	})
+	mux.HandleFunc("/gif/tiny.gif", func(w http.ResponseWriter, r *http.Request) { _, _ = w.Write(gifData) })
+	srv = useFakeGiphy(t, mux)
+
+	_, tt := newTestApp(t)
+	if err := tt.Click("GIF"); err != nil {
+		t.Fatal(err)
+	}
+	waitForTester(t, tt, "masonry GIFs", func() bool {
+		return tt.HasText("Tall GIF") && tt.HasText("Wide GIF")
+	})
+	tall, ok := tt.Find("Tall GIF")
+	if !ok {
+		t.Fatal("tall GIF not found")
+	}
+	wide, ok := tt.Find("Wide GIF")
+	if !ok {
+		t.Fatal("wide GIF not found")
+	}
+	if tall.W != gifCellW || wide.W != gifCellW {
+		t.Errorf("tile widths = %v, %v, want %v", tall.W, wide.W, gifCellW)
+	}
+	if diff := tall.H - gifCellW*2; diff < -0.5 || diff > 0.5 {
+		t.Errorf("tall tile height = %v, want %v", tall.H, gifCellW*2)
+	}
+	if diff := wide.H - gifCellW*0.25; diff < -0.5 || diff > 0.5 {
+		t.Errorf("wide tile height = %v, want %v", wide.H, gifCellW*0.25)
+	}
+	if wide.X <= tall.X || wide.Y != tall.Y {
+		t.Errorf("columns not side by side at the top: tall=%+v wide=%+v", tall, wide)
+	}
+}
+
+func TestGIFMasonryTallTileSpansBands(t *testing.T) {
+	t.Setenv("GIPHY_API_KEY", "")
+	gifData := tinyGIF(t)
+	var srv *httptest.Server
+	var items []fakeGif
+	items = append(items, fakeGif{ID: "tall", Title: "Tall GIF", Width: 200, Height: 800})
+	for i := range 7 {
+		items = append(items, fakeGif{
+			ID: "s" + string(rune('a'+i)), Title: "Short " + string(rune('A'+i)), Width: 200, Height: 200,
+		})
+	}
+	mux := http.NewServeMux()
+	mux.HandleFunc("/v1/gifs/trending", func(w http.ResponseWriter, r *http.Request) {
+		writeGifJSON(w, items, srv.URL+"/gif/tiny.gif", len(items), 0)
+	})
+	mux.HandleFunc("/gif/tiny.gif", func(w http.ResponseWriter, r *http.Request) { _, _ = w.Write(gifData) })
+	srv = useFakeGiphy(t, mux)
+
+	a, tt := newTestApp(t)
+	if err := tt.Click("GIF"); err != nil {
+		t.Fatal(err)
+	}
+	waitForTester(t, tt, "tall GIF", func() bool { return tt.HasText("Tall GIF") })
+	tt.Scroll(ui.Point{X: 400, Y: 350}, 0, 1400)
+	tt.Frame()
+	// The tall tile starts in the first band and extends into the next
+	// band's row; its lower part must still take clicks.
+	tt.ClickAt(ui.Point{X: 100, Y: 450})
+	waitForTester(t, tt, "tall GIF clicked", func() bool { return a.gifSelected.Peek().ID == "tall" })
+}
+
 func TestGIFTileAnimates(t *testing.T) {
 	t.Setenv("GIPHY_API_KEY", "")
 	pal := color.Palette{color.RGBA{R: 255, A: 255}, color.RGBA{G: 255, A: 255}}
@@ -307,7 +423,7 @@ func TestGIFTileAnimates(t *testing.T) {
 	var srv *httptest.Server
 	mux := http.NewServeMux()
 	mux.HandleFunc("/v1/gifs/trending", func(w http.ResponseWriter, r *http.Request) {
-		writeGifJSON(w, []fakeGif{{"flip", "Color Flip"}}, srv.URL+"/gif/anim.gif", 1, 0)
+		writeGifJSON(w, []fakeGif{{ID: "flip", Title: "Color Flip"}}, srv.URL+"/gif/anim.gif", 1, 0)
 	})
 	mux.HandleFunc("/gif/anim.gif", func(w http.ResponseWriter, r *http.Request) { _, _ = w.Write(animData) })
 	srv = useFakeGiphy(t, mux)
@@ -351,7 +467,7 @@ func TestGIFErrorRetry(t *testing.T) {
 			http.Error(w, "boom", http.StatusInternalServerError)
 			return
 		}
-		writeGifJSON(w, []fakeGif{{"ok", "Recovered GIF"}}, srv.URL+"/gif/tiny.gif", 1, 0)
+		writeGifJSON(w, []fakeGif{{ID: "ok", Title: "Recovered GIF"}}, srv.URL+"/gif/tiny.gif", 1, 0)
 	})
 	mux.HandleFunc("/gif/tiny.gif", func(w http.ResponseWriter, r *http.Request) { _, _ = w.Write(gifData) })
 	srv = useFakeGiphy(t, mux)

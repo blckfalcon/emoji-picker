@@ -43,7 +43,7 @@ func TestFetchGIFPageParsesSearch(t *testing.T) {
 				{
 					"id": "one", "title": "Cat",
 					"images": map[string]any{
-						"fixed_width": map[string]string{"url": "https://x/preview1.gif"},
+						"fixed_width": map[string]string{"url": "https://x/preview1.gif", "width": "200", "height": "150"},
 						"downsized":   map[string]string{"url": "https://x/copy1.gif"},
 						"original":    map[string]string{"url": "https://x/orig1.gif"},
 					},
@@ -77,7 +77,7 @@ func TestFetchGIFPageParsesSearch(t *testing.T) {
 	if len(page.Items) != 2 {
 		t.Fatalf("items = %+v", page.Items)
 	}
-	if page.Items[0] != (gifResult{ID: "one", Title: "Cat", PreviewURL: "https://x/preview1.gif", CopyURL: "https://x/copy1.gif"}) {
+	if page.Items[0] != (gifResult{ID: "one", Title: "Cat", PreviewURL: "https://x/preview1.gif", CopyURL: "https://x/copy1.gif", Width: 200, Height: 150}) {
 		t.Errorf("item 0 = %+v", page.Items[0])
 	}
 	if page.Items[1] != (gifResult{ID: "two", Title: "GIF two", PreviewURL: "https://x/preview2.gif", CopyURL: "https://x/preview2.gif"}) {
