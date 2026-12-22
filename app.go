@@ -103,44 +103,31 @@ type app struct {
 	copiedSeq int
 	scroll    *ui.ListElement[emojiRow, string]
 
-	mode           *ui.Signal[int]
-	gifItems       *ui.Signal[[]gifResult]
-	gifLoading     *ui.Signal[bool]
-	gifLoadingMore *ui.Signal[bool]
-	gifError       *ui.Signal[string]
-	gifHasMore     *ui.Signal[bool]
-	gifTerm        *ui.Signal[string]
-	gifSelected    *ui.Signal[gifResult]
-	gifPreview     *ui.Signal[string]
-	gifHovered     *ui.Signal[string]
-	gifScroll      *ui.ListElement[gifRow, string]
-	gifLoaded      bool
-	gifOffset      int
-	gifSeq         int
-	gifCancel      context.CancelFunc
-	gifDebounce    func()
+	mode        *ui.Signal[int]
+	gifState    *ui.Signal[gifState]
+	gifSelected *ui.Signal[gifResult]
+	gifPreview  *ui.Signal[string]
+	gifHovered  *ui.Signal[string]
+	gifScroll   *ui.ListElement[gifRow, string]
+	gifCancel   context.CancelFunc
+	gifDebounce func()
 }
 
 func newApp() *app {
 	a := &app{
-		query:          ui.NewSignal(""),
-		category:       ui.NewSignal(0),
-		selected:       ui.NewSignal(emojiByID["1f606"]),
-		preview:        ui.NewSignal(emojiByID["1f603"]),
-		hoveredID:      ui.NewSignal(""),
-		fakeHover:      ui.NewSignal("1f603"),
-		copied:         ui.NewSignal(""),
-		mode:           ui.NewSignal(modeEmoji),
-		gifLoading:     ui.NewSignal(false),
-		gifLoadingMore: ui.NewSignal(false),
-		gifError:       ui.NewSignal(""),
-		gifHasMore:     ui.NewSignal(false),
-		gifTerm:        ui.NewSignal(""),
-		gifSelected:    ui.NewSignal(gifResult{}),
-		gifPreview:     ui.NewSignal(""),
-		gifHovered:     ui.NewSignal(""),
+		query:       ui.NewSignal(""),
+		category:    ui.NewSignal(0),
+		selected:    ui.NewSignal(emojiByID["1f606"]),
+		preview:     ui.NewSignal(emojiByID["1f603"]),
+		hoveredID:   ui.NewSignal(""),
+		fakeHover:   ui.NewSignal("1f603"),
+		copied:      ui.NewSignal(""),
+		mode:        ui.NewSignal(modeEmoji),
+		gifState:    ui.NewSignalFunc(gifState{}, gifStateEqual),
+		gifSelected: ui.NewSignal(gifResult{}),
+		gifPreview:  ui.NewSignal(""),
+		gifHovered:  ui.NewSignal(""),
 	}
-	a.gifItems = ui.NewSignalFunc[[]gifResult](nil, slices.Equal)
 	recent := make([]emoji, 0, len(defaultRecentIDs))
 	for _, id := range defaultRecentIDs {
 		recent = append(recent, emojiByID[id])
@@ -187,7 +174,7 @@ func (a *app) view() {
 			a.gifDebounce = a.c.After(gifSearchPause, func() {
 				a.gifDebounce = nil
 				if a.mode.Peek() == modeGIF && strings.TrimSpace(a.query.Peek()) == term {
-					a.loadGIFs(term)
+					a.dispatchGIF(gifEvent{kind: gifEventStart, term: term})
 				}
 			})
 		}

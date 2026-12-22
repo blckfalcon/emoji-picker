@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"slices"
 	"strings"
 	"time"
 
@@ -88,89 +87,49 @@ func (a *app) cancelGIF() {
 func (a *app) ensureGIFs() {
 	a.stopGIFDebounce()
 	term := strings.TrimSpace(a.query.Peek())
-	if a.gifTerm.Peek() == term && (a.gifLoaded || a.gifLoading.Peek()) {
+	st := a.gifState.Peek()
+	if st.term == term && st.phase != gifPhaseIdle && st.phase != gifPhaseError {
 		return
 	}
-	a.loadGIFs(term)
+	a.dispatchGIF(gifEvent{kind: gifEventStart, term: term})
 }
 
-func (a *app) loadGIFs(term string) {
+// dispatchGIF feeds one event to the GIF state machine and runs any fetch it
+// asks for.
+func (a *app) dispatchGIF(ev gifEvent) {
+	next, cmds := stepGIF(a.gifState.Peek(), ev)
+	a.gifState.Set(next)
+	for _, cmd := range cmds {
+		a.runGIFCmd(cmd)
+	}
+}
+
+func (a *app) runGIFCmd(cmd gifCmd) {
 	a.stopGIFDebounce()
 	a.cancelGIF()
-	a.gifSeq++
-	seq := a.gifSeq
-	a.gifLoaded = false
-	a.gifOffset = 0
-	a.gifTerm.Set(term)
-	a.gifItems.Set(nil)
-	a.gifLoading.Set(true)
-	a.gifLoadingMore.Set(false)
-	a.gifHasMore.Set(false)
-	a.gifError.Set("")
 	ctx, cancel := context.WithCancel(context.Background())
 	a.gifCancel = cancel
 	go func() {
-		page, err := fetchGIFPage(ctx, term, 0)
+		page, err := fetchGIFPage(ctx, cmd.term, cmd.offset)
 		cancel()
+		if errors.Is(err, context.Canceled) {
+			return
+		}
 		a.post(func() {
-			if seq != a.gifSeq {
-				return
-			}
-			a.gifLoading.Set(false)
-			if err != nil {
-				if errors.Is(err, context.Canceled) {
-					return
-				}
-				a.gifError.Set(err.Error())
-				return
-			}
-			a.gifLoaded = true
-			a.gifItems.Set(page.Items)
-			a.gifOffset = page.NextOffset
-			a.gifHasMore.Set(page.HasMore)
+			a.dispatchGIF(gifEvent{kind: gifEventDone, reqID: cmd.reqID, page: page, err: err})
 		})
 	}()
 }
 
 func (a *app) loadMoreGIFs() {
-	if a.mode.Peek() != modeGIF || !a.gifLoaded || a.gifLoading.Peek() || a.gifLoadingMore.Peek() || !a.gifHasMore.Peek() {
+	if a.mode.Peek() != modeGIF {
 		return
 	}
-	term := a.gifTerm.Peek()
-	offset := a.gifOffset
-	seq := a.gifSeq
-	a.gifLoadingMore.Set(true)
-	a.gifError.Set("")
-	ctx, cancel := context.WithCancel(context.Background())
-	a.gifCancel = cancel
-	go func() {
-		page, err := fetchGIFPage(ctx, term, offset)
-		cancel()
-		a.post(func() {
-			if seq != a.gifSeq {
-				return
-			}
-			a.gifLoadingMore.Set(false)
-			if err != nil {
-				if errors.Is(err, context.Canceled) {
-					return
-				}
-				a.gifError.Set(err.Error())
-				return
-			}
-			a.gifItems.Set(append(slices.Clone(a.gifItems.Peek()), page.Items...))
-			a.gifOffset = page.NextOffset
-			a.gifHasMore.Set(page.HasMore)
-		})
-	}()
+	a.dispatchGIF(gifEvent{kind: gifEventLoadMore})
 }
 
 func (a *app) retryGIFs() {
-	if len(a.gifItems.Peek()) == 0 {
-		a.loadGIFs(a.gifTerm.Peek())
-		return
-	}
-	a.loadMoreGIFs()
+	a.dispatchGIF(gifEvent{kind: gifEventRetry})
 }
 
 func (a *app) post(fn func()) {
@@ -217,47 +176,41 @@ type gifRow struct {
 }
 
 func (a *app) gifRows() []gifRow {
-	items := a.gifItems.Get()
-	errMsg := a.gifError.Get()
-	loading := a.gifLoading.Get()
-	loadingMore := a.gifLoadingMore.Get()
-	term := a.gifTerm.Get()
-
-	if len(items) == 0 {
-		switch {
-		case loading:
-			return []gifRow{{Key: "gif/loading/" + term, Kind: gifRowState, Title: "Loading GIFs…"}}
-		case errMsg != "":
-			return []gifRow{{Key: "gif/error/" + term, Kind: gifRowState, Title: "Couldn't load GIFs", Detail: errMsg, Retry: true}}
-		default:
-			title, detail := "No GIFs found", "Try another search"
-			if term == "" {
-				title, detail = "No trending GIFs", "Try again later"
-			}
-			return []gifRow{{Key: "gif/empty/" + term, Kind: gifRowState, Title: title, Detail: detail}}
+	st := a.gifState.Get()
+	if st.phase == gifPhaseLoading {
+		return []gifRow{{Key: "gif/loading/" + st.term, Kind: gifRowState, Title: "Loading GIFs…"}}
+	}
+	if st.phase == gifPhaseError {
+		return []gifRow{{Key: "gif/error/" + st.term, Kind: gifRowState, Title: "Couldn't load GIFs", Detail: st.errMsg, Retry: true}}
+	}
+	if st.phase != gifPhaseReady && st.phase != gifPhaseLoadingMore {
+		title, detail := "No GIFs found", "Try another search"
+		if st.term == "" {
+			title, detail = "No trending GIFs", "Try again later"
 		}
+		return []gifRow{{Key: "gif/empty/" + st.term, Kind: gifRowState, Title: title, Detail: detail}}
 	}
 
 	header := "Trending"
-	if term != "" {
+	if st.term != "" {
 		header = "Search Results"
 	}
-	rows := []gifRow{{Key: "gif/" + term + "/h", Kind: gifRowHeader, Title: header, TopGap: 16}}
-	for start := 0; start < len(items); start += gifCols {
-		end := min(start+gifCols, len(items))
+	rows := []gifRow{{Key: "gif/" + st.term + "/h", Kind: gifRowHeader, Title: header, TopGap: 16}}
+	for start := 0; start < len(st.items); start += gifCols {
+		end := min(start+gifCols, len(st.items))
 		rows = append(rows, gifRow{
-			Key:      fmt.Sprintf("gif/%s/%d/%s", term, start, items[start].ID),
+			Key:      fmt.Sprintf("gif/%s/%d/%s", st.term, start, st.items[start].ID),
 			Kind:     gifRowTiles,
-			GIFs:     items[start:end],
-			GapAfter: end < len(items),
+			GIFs:     st.items[start:end],
+			GapAfter: end < len(st.items),
 		})
 	}
-	if loadingMore {
-		rows = append(rows, gifRow{Key: "gif/more/" + term, Kind: gifRowNotice, Title: "Loading more GIFs…"})
-	} else if errMsg != "" {
-		rows = append(rows, gifRow{Key: "gif/moreErr/" + term, Kind: gifRowState, Title: "Couldn't load more GIFs", Detail: errMsg, Retry: true})
+	if st.phase == gifPhaseLoadingMore {
+		rows = append(rows, gifRow{Key: "gif/more/" + st.term, Kind: gifRowNotice, Title: "Loading more GIFs…"})
+	} else if st.errMsg != "" {
+		rows = append(rows, gifRow{Key: "gif/moreErr/" + st.term, Kind: gifRowState, Title: "Couldn't load more GIFs", Detail: st.errMsg, Retry: true})
 	}
-	rows = append(rows, gifRow{Key: "gif/end/" + term, Kind: gifRowSpacer, TopGap: 16})
+	rows = append(rows, gifRow{Key: "gif/end/" + st.term, Kind: gifRowSpacer, TopGap: 16})
 	return rows
 }
 

@@ -131,7 +131,7 @@ func TestGIFTabTrendingSearchAndModeIsolation(t *testing.T) {
 		t.Fatal(err)
 	}
 	waitForTester(t, tt, "trending GIFs", func() bool {
-		return len(a.gifItems.Peek()) == 2 && tt.HasText("Trending One")
+		return len(a.gifState.Peek().items) == 2 && tt.HasText("Trending One")
 	})
 	if _, ok := tt.Find("Animals & Nature"); ok {
 		t.Error("emoji categories shown on GIF tab")
@@ -149,7 +149,7 @@ func TestGIFTabTrendingSearchAndModeIsolation(t *testing.T) {
 	tt.Type("cats")
 	tt.Advance(gifSearchPause + 50*time.Millisecond)
 	waitForTester(t, tt, "cat GIF search", func() bool {
-		return len(a.gifItems.Peek()) == 1 && tt.HasText("Cat GIF")
+		return len(a.gifState.Peek().items) == 1 && tt.HasText("Cat GIF")
 	})
 	if tt.HasText("Trending One") {
 		t.Error("old trending tiles still shown after search")
@@ -182,7 +182,7 @@ func TestGIFTabTrendingSearchAndModeIsolation(t *testing.T) {
 	tt.Key(0, ui.KeyEscape)
 	tt.Advance(gifSearchPause + 50*time.Millisecond)
 	waitForTester(t, tt, "trending restored", func() bool {
-		return len(a.gifItems.Peek()) == 2 && tt.HasText("Trending One")
+		return len(a.gifState.Peek().items) == 2 && tt.HasText("Trending One")
 	})
 
 	// Empty results show the empty state.
@@ -219,7 +219,7 @@ func TestGIFClickCopiesImage(t *testing.T) {
 	if err := tt.Click("GIF"); err != nil {
 		t.Fatal(err)
 	}
-	waitForTester(t, tt, "trending GIF", func() bool { return len(a.gifItems.Peek()) == 1 && tt.HasText("Party Cat") })
+	waitForTester(t, tt, "trending GIF", func() bool { return len(a.gifState.Peek().items) == 1 && tt.HasText("Party Cat") })
 	if err := tt.Click("Party Cat"); err != nil {
 		t.Fatal(err)
 	}
@@ -277,11 +277,11 @@ func TestGIFInfiniteScrollLoadsNextPage(t *testing.T) {
 	if err := tt.Click("GIF"); err != nil {
 		t.Fatal(err)
 	}
-	waitForTester(t, tt, "first page", func() bool { return len(a.gifItems.Peek()) == 24 })
+	waitForTester(t, tt, "first page", func() bool { return len(a.gifState.Peek().items) == 24 })
 	tt.Scroll(ui.Point{X: 400, Y: 350}, 0, 1400)
-	waitForTester(t, tt, "second page", func() bool { return len(a.gifItems.Peek()) == 48 })
-	if a.gifItems.Peek()[47].Title != "Second X" {
-		t.Errorf("last item = %+v", a.gifItems.Peek()[47])
+	waitForTester(t, tt, "second page", func() bool { return len(a.gifState.Peek().items) == 48 })
+	if a.gifState.Peek().items[47].Title != "Second X" {
+		t.Errorf("last item = %+v", a.gifState.Peek().items[47])
 	}
 	mu.Lock()
 	gotOffsets := append([]string(nil), offsets...)
@@ -365,6 +365,6 @@ func TestGIFErrorRetry(t *testing.T) {
 		t.Fatal(err)
 	}
 	waitForTester(t, tt, "recovered GIF", func() bool {
-		return len(a.gifItems.Peek()) == 1 && tt.HasText("Recovered GIF")
+		return len(a.gifState.Peek().items) == 1 && tt.HasText("Recovered GIF")
 	})
 }
