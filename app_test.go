@@ -210,6 +210,23 @@ func TestRecentClickReorders(t *testing.T) {
 	}
 }
 
+func TestEmoji17Data(t *testing.T) {
+	for _, id := range []string{
+		"1faea", "1faef", "1fac8", "1f9d1-200d-1fa70",
+		"1facd", "1f6d8", "1fa8a", "1fa8e",
+	} {
+		if _, ok := emojiByID[id]; !ok {
+			t.Errorf("missing Emoji 17.0 emoji %s", id)
+		}
+	}
+	if got := emojiByID["1faea"]; got.Name != "Distorted face" || got.Category != 1 {
+		t.Errorf("1faea = %+v", got)
+	}
+	if got := len(searchEmojis("distorted")); got == 0 {
+		t.Error("distorted search returned nothing")
+	}
+}
+
 func TestSearchNoResults(t *testing.T) {
 	a, tt := newTestApp(t)
 	tt.Type("zzzznotanemoji")

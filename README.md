@@ -8,7 +8,7 @@ A native desktop emoji and GIF picker written in Go with [MyGo](https://github.c
 
 ### Emoji tab
 
-- Search **1,636 emojis** by name, keywords, or the emoji character itself. All words in the query must match.
+- Search **1,727 emojis** (Unicode Emoji 17.0) by name, keywords, or the emoji character itself. All words in the query must match.
 - Browse **Recently Used** and eight categories: Smileys & People, Animals & Nature, Food & Drink, Activities, Travel & Places, Objects, Symbols, and Flags.
 - Hover a tile to preview it in the footer; click it to copy the emoji to the clipboard and move it to the front of Recently Used (last 10 kept, duplicates removed).
 - Virtualized grid: only visible rows are mounted, so switching categories stays fast.
